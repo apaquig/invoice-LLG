@@ -42,11 +42,37 @@ db.exec(`
     created_at TEXT NOT NULL,
     last_used_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    webauthn_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
+const hasCol = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(r => r.name === c);
+if (!hasCol("sessions", "username")) db.exec("ALTER TABLE sessions ADD COLUMN username TEXT");
+if (!hasCol("passkeys", "username")) db.exec("ALTER TABLE passkeys ADD COLUMN username TEXT");
 
 const now = () => new Date().toISOString();
 const getSetting = k => db.prepare("SELECT value FROM settings WHERE key = ?").get(k)?.value;
 const setSetting = (k, v) => db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(k, v);
+
+/* ---------- users (all of them share the same invoices) ---------- */
+const USER_RE = /^[a-z0-9._@+-]{3,60}$/;
+const getUser = u => db.prepare("SELECT * FROM users WHERE username = ?").get(u);
+const userCount = () => db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+function addUser(u, pw) {
+  db.prepare("INSERT INTO users (username, password_hash, webauthn_id, created_at) VALUES (?, ?, ?, ?)")
+    .run(u, hashPassword(pw), crypto.randomBytes(16).toString("base64url"), now());
+}
+// Move the original single account (settings table) into users, once.
+if (!userCount() && getSetting("password_hash")) {
+  const u = getSetting("username") || "admin";
+  db.prepare("INSERT INTO users (username, password_hash, webauthn_id, created_at) VALUES (?, ?, ?, ?)")
+    .run(u, getSetting("password_hash"), getSetting("webauthn_user_id") || crypto.randomBytes(16).toString("base64url"), now());
+  db.prepare("UPDATE sessions SET username = ? WHERE username IS NULL").run(u);
+  db.prepare("UPDATE passkeys SET username = ? WHERE username IS NULL").run(u);
+}
 const sha = s => crypto.createHash("sha256").update(s).digest("hex");
 const STATUSES = ["Emitida", "Pago parcial", "Pagada", "Anulada"];
 
@@ -62,18 +88,20 @@ function checkPassword(pw, stored) {
   const h = crypto.scryptSync(pw, Buffer.from(saltHex, "hex"), 64, { N: 16384, r: 8, p: 1 });
   return crypto.timingSafeEqual(h, Buffer.from(hHex, "hex"));
 }
-function newSession() {
+function newSession(username) {
   const token = crypto.randomBytes(32).toString("base64url");
   const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
-  db.prepare("INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)").run(sha(token), now(), exp);
+  db.prepare("INSERT INTO sessions (token_hash, created_at, expires_at, username) VALUES (?, ?, ?, ?)").run(sha(token), now(), exp, username);
   return token;
 }
+// Returns the signed-in username, or "" when not signed in.
 function authed(req) {
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || "");
-  if (!m) return false;
-  const row = db.prepare("SELECT expires_at FROM sessions WHERE token_hash = ?").get(sha(m[1]));
-  return !!row && row.expires_at > now();
+  if (!m) return "";
+  const row = db.prepare("SELECT expires_at, username FROM sessions WHERE token_hash = ?").get(sha(m[1]));
+  return row && row.expires_at > now() && row.username && getUser(row.username) ? row.username : "";
 }
+const DUMMY_HASH = hashPassword(crypto.randomBytes(12).toString("hex"));
 
 // Failed-login throttle: 8 failures per IP per 15 minutes.
 const fails = new Map();
@@ -113,11 +141,6 @@ function checkAuthData(ad) {
     throw bad("Face ID no corresponde a esta página.", 401);
   if (!(ad[32] & 0x01) || !(ad[32] & 0x04)) throw bad("Face ID no confirmó tu identidad.", 401);
   return ad.readUInt32BE(33);
-}
-function webauthnUserId() {
-  let id = getSetting("webauthn_user_id");
-  if (!id) { id = crypto.randomBytes(16).toString("base64url"); setSetting("webauthn_user_id", id); }
-  return id;
 }
 const passkeyIds = () => db.prepare("SELECT id FROM passkeys").all().map(r => r.id);
 
@@ -190,6 +213,15 @@ function readBody(req) {
   });
 }
 
+// Admin from the VPS: docker exec -e PW=... ggl-facturas-api node server.js add-user <user>   (or set-password <user>)
+if (["add-user", "set-password"].includes(process.argv[2])) {
+  const u = String(process.argv[3] || "").trim().toLowerCase(), pw = String(process.env.PW || "");
+  if (!USER_RE.test(u) || pw.length < 8) { console.error("usuario inválido o contraseña < 8"); process.exit(1); }
+  if (process.argv[2] === "add-user") { if (getUser(u)) { console.error("ya existe"); process.exit(1); } addUser(u, pw); }
+  else { if (!getUser(u)) { console.error("no existe"); process.exit(1); } db.prepare("UPDATE users SET password_hash = ? WHERE username = ?").run(hashPassword(pw), u); }
+  console.log("ok", process.argv[2], u); process.exit(0);
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = ORIGINS.includes(req.headers.origin) ? req.headers.origin : null;
   if (req.method === "OPTIONS") {
@@ -209,7 +241,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/" && req.method === "GET") { res.writeHead(302, { Location: APP_URL }); return res.end(); }
 
     if (p === "/api/auth/status" && req.method === "GET")
-      return ok({ setup: !!getSetting("password_hash"), passkeys: passkeyIds().length, needsUsername: !!getSetting("password_hash") && !getSetting("username"), authed: authed(req), ...(authed(req) ? { username: getSetting("username") } : {}) });
+    { const me = authed(req); return ok({ setup: userCount() > 0, passkeys: passkeyIds().length, authed: !!me, ...(me ? { username: me } : {}) }); }
 
     if ((p === "/api/auth/setup" || p === "/api/auth/login") && req.method === "POST") {
       const ip = clientIp(req);
@@ -217,23 +249,18 @@ const server = http.createServer(async (req, res) => {
       const { username, password } = await readBody(req);
       const user = String(username || "").trim().toLowerCase();
       const pw = String(password || "");
-      const stored = getSetting("password_hash");
       if (p === "/api/auth/setup") {
-        if (stored) throw bad("La cuenta ya fue creada. Inicia sesión.", 409);
-        if (!/^[a-z0-9._@-]{3,40}$/.test(user)) throw bad("El usuario debe tener de 3 a 40 letras o números, sin espacios.");
+        if (userCount()) throw bad("La cuenta ya fue creada. Inicia sesión.", 409);
+        if (!USER_RE.test(user)) throw bad("El usuario debe tener de 3 a 60 letras o números, sin espacios.");
         if (pw.length < 8) throw bad("La contraseña debe tener al menos 8 caracteres.");
-        setSetting("username", user);
-        setSetting("password_hash", hashPassword(pw));
+        addUser(user, pw);
       } else {
-        const savedUser = getSetting("username");
-        const okPw = !!stored && checkPassword(pw, stored);   // always check the password, even with a wrong user
-        // Account created before usernames existed: the first correct login picks the username.
-        if (okPw && !savedUser && /^[a-z0-9._@-]{3,40}$/.test(user)) setSetting("username", user);
-        const okUser = user === (getSetting("username") || "");
-        if (!okUser || !okPw) { failed(ip); throw bad("Usuario o contraseña incorrectos.", 401); }
+        const u = getUser(user);
+        const okPw = checkPassword(pw, u ? u.password_hash : DUMMY_HASH);   // same work whether or not the user exists
+        if (!u || !okPw) { failed(ip); throw bad("Usuario o contraseña incorrectos.", 401); }
       }
       fails.delete(ip);
-      return ok({ token: newSession() });
+      return ok({ token: newSession(user), username: user });
     }
 
     if (p === "/api/passkey/login-options" && req.method === "POST")
@@ -253,16 +280,19 @@ const server = http.createServer(async (req, res) => {
         const key = crypto.createPublicKey({ key: Buffer.from(pk.public_key), format: "der", type: "spki" });
         if (!crypto.verify("sha256", signed, key, b64(signature))) throw bad("Face ID no válido.", 401);
         if (count && pk.sign_count && count <= pk.sign_count) throw bad("Face ID no válido.", 401);
+        if (!pk.username || !getUser(pk.username)) throw bad("Este Face ID ya no está registrado. Entra con tu contraseña.", 401);
         db.prepare("UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?").run(count, now(), pk.id);
       } catch (e) { failed(ip); throw e; }
       fails.delete(ip);
-      return ok({ token: newSession(), username: getSetting("username") || "" });
+      return ok({ token: newSession(pk.username), username: pk.username });
     }
 
-    if (!authed(req)) throw bad("Inicia sesión.", 401);
+    const me = authed(req);
+    if (!me) throw bad("Inicia sesión.", 401);
 
     if (p === "/api/passkey/register-options" && req.method === "POST")
-      return ok({ challenge: newChallenge(), rpId: RP_ID, userId: webauthnUserId(), username: getSetting("username") || "ggl", ids: passkeyIds() });
+      return ok({ challenge: newChallenge(), rpId: RP_ID, userId: getUser(me).webauthn_id, username: me,
+        ids: db.prepare("SELECT id FROM passkeys WHERE username = ?").all(me).map(r => r.id) });
 
     if (p === "/api/passkey/register" && req.method === "POST") {
       const { id, clientDataJSON, authenticatorData, publicKey, alg } = await readBody(req);
@@ -276,12 +306,12 @@ const server = http.createServer(async (req, res) => {
       if (!ad.subarray(55, 55 + idLen).equals(b64(id))) throw bad("Respuesta de Face ID inválida.");
       const der = b64(publicKey);
       try { crypto.createPublicKey({ key: der, format: "der", type: "spki" }); } catch (_) { throw bad("Respuesta de Face ID inválida."); }
-      db.prepare("INSERT OR REPLACE INTO passkeys (id, public_key, alg, sign_count, created_at) VALUES (?, ?, ?, ?, ?)").run(id, der, alg, count, now());
+      db.prepare("INSERT OR REPLACE INTO passkeys (id, public_key, alg, sign_count, created_at, username) VALUES (?, ?, ?, ?, ?, ?)").run(id, der, alg, count, now(), me);
       return ok({ ok: true, passkeys: passkeyIds().length });
     }
 
     if (p === "/api/passkeys" && req.method === "DELETE") {
-      db.exec("DELETE FROM passkeys");
+      db.prepare("DELETE FROM passkeys WHERE username = ?").run(me);
       return ok({ ok: true });
     }
 
@@ -292,11 +322,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/auth/password" && req.method === "POST") {
       const { current, password } = await readBody(req);
-      if (!checkPassword(String(current || ""), getSetting("password_hash"))) throw bad("La contraseña actual no es correcta.", 403);
+      if (!checkPassword(String(current || ""), getUser(me).password_hash)) throw bad("La contraseña actual no es correcta.", 403);
       if (String(password || "").length < 8) throw bad("La nueva contraseña debe tener al menos 8 caracteres.");
-      setSetting("password_hash", hashPassword(String(password)));
-      db.exec("DELETE FROM sessions");
-      return ok({ token: newSession() });
+      db.prepare("UPDATE users SET password_hash = ? WHERE username = ?").run(hashPassword(String(password)), me);
+      db.prepare("DELETE FROM sessions WHERE username = ?").run(me);
+      return ok({ token: newSession(me) });
     }
 
     if (p === "/api/next" && req.method === "GET") return ok({ next: nextNo() });
