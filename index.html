@@ -224,7 +224,8 @@ header>div:last-child{flex:1}
     <div class="logo"><img id="authLogo" alt="GGL"></div>
     <h2 id="authTitle">Iniciar sesión</h2>
     <p class="hint" id="authHint" style="margin:0 0 6px"></p>
-    <input type="text" name="username" value="GGL" autocomplete="username" class="hide" aria-hidden="true" tabindex="-1">
+    <div id="authUserBox"><label for="authUser">Usuario</label>
+    <input id="authUser" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
     <label for="authPw" id="authPwLbl">Contraseña</label>
     <input id="authPw" type="password" autocomplete="current-password" required minlength="8">
     <div id="authPw2Box" class="hide"><label for="authPw2">Repite la contraseña</label><input id="authPw2" type="password" autocomplete="new-password"></div>
@@ -554,27 +555,30 @@ function showAuth(mode){
   authMode = mode || authMode;
   const m = authMode;
   $("auth").classList.remove("hide"); $("authErr").textContent = ""; $("authPw").value = ""; $("authPw2").value = ""; $("authNew").value = "";
-  $("authTitle").textContent = m === "setup" ? "Crea tu contraseña" : m === "change" ? "Cambiar contraseña" : "Iniciar sesión";
-  $("authHint").textContent = m === "setup" ? "Es la primera vez. Elige una contraseña de al menos 8 caracteres; la usarás para entrar desde cualquier teléfono." : m === "change" ? "" : "Facturas de GGL Rack Installation LLC";
+  $("authUser").value = store.get("ggl_user", "");
+  $("authUserBox").classList.toggle("hide", m === "change");
+  $("authTitle").textContent = m === "setup" ? "Crea tu cuenta" : m === "change" ? "Cambiar contraseña" : "Iniciar sesión";
+  $("authHint").textContent = m === "setup" ? "Es la primera vez. Elige tu usuario (sin espacios) y una contraseña de al menos 8 caracteres; con ellos entrarás desde cualquier teléfono." : m === "change" ? "" : "Facturas de GGL Rack Installation LLC";
   $("authPwLbl").textContent = m === "change" ? "Contraseña actual" : "Contraseña";
   $("authPw").autocomplete = m === "setup" ? "new-password" : "current-password";
   $("authPw2Box").classList.toggle("hide", m !== "setup");
   $("authNewBox").classList.toggle("hide", m !== "change");
   $("authCancel").classList.toggle("hide", m !== "change");
-  $("authBtn").textContent = m === "setup" ? "Crear y entrar" : m === "change" ? "Guardar" : "Entrar";
-  setTimeout(() => $("authPw").focus(), 50);
+  $("authBtn").textContent = m === "setup" ? "Crear cuenta y entrar" : m === "change" ? "Guardar" : "Entrar";
+  setTimeout(() => (m !== "change" && !$("authUser").value ? $("authUser") : $("authPw")).focus(), 50);
 }
 $("authForm").addEventListener("submit", async e => {
   e.preventDefault();
-  const pw = $("authPw").value, m = authMode;
+  const pw = $("authPw").value, m = authMode, user = $("authUser").value.trim().toLowerCase();
+  if (m !== "change" && !user) return $("authErr").textContent = "Escribe tu usuario.";
   if (m === "setup" && pw !== $("authPw2").value) return $("authErr").textContent = "Las contraseñas no coinciden.";
   if (m === "change" && $("authNew").value.length < 8) return $("authErr").textContent = "La nueva contraseña debe tener al menos 8 caracteres.";
   $("authBtn").classList.add("busy");
   try {
     const d = m === "change"
       ? await api("/api/auth/password", {method: "POST", body: {current: pw, password: $("authNew").value}, auth: true})
-      : await api(m === "setup" ? "/api/auth/setup" : "/api/auth/login", {method: "POST", body: {password: pw}, auth: true});
-    setToken(d.token); $("auth").classList.add("hide");
+      : await api(m === "setup" ? "/api/auth/setup" : "/api/auth/login", {method: "POST", body: {username: user, password: pw}, auth: true});
+    setToken(d.token); if (m !== "change") store.set("ggl_user", user); $("auth").classList.add("hide");
     if (m === "change") toast("Contraseña cambiada."); else await start();
   } catch (err) { $("authErr").textContent = err.message; }
   $("authBtn").classList.remove("busy");
@@ -621,7 +625,9 @@ $("authLogo").src = LOGO;
   try {
     const st = await api("/api/auth/status", {auth: true});
     if (!st.setup) return showAuth("setup");
-    if (!st.authed) { setToken(""); return showAuth("login"); }
+    if (!st.authed) { setToken(""); showAuth("login");
+      if (st.needsUsername) $("authHint").textContent = "Ahora también se pide un usuario. Escribe el usuario que quieras usar (sin espacios) y tu contraseña de siempre; desde hoy entrarás con los dos.";
+      return; }
     await start();
   } catch (err) { toast(err.message); }
 })();

@@ -169,20 +169,28 @@ const server = http.createServer(async (req, res) => {
     if (p === "/" && req.method === "GET") { res.writeHead(302, { Location: APP_URL }); return res.end(); }
 
     if (p === "/api/auth/status" && req.method === "GET")
-      return ok({ setup: !!getSetting("password_hash"), authed: authed(req) });
+      return ok({ setup: !!getSetting("password_hash"), needsUsername: !!getSetting("password_hash") && !getSetting("username"), authed: authed(req), ...(authed(req) ? { username: getSetting("username") } : {}) });
 
     if ((p === "/api/auth/setup" || p === "/api/auth/login") && req.method === "POST") {
       const ip = clientIp(req);
       if (throttled(ip)) throw bad("Demasiados intentos. Espera 15 minutos.", 429);
-      const { password } = await readBody(req);
+      const { username, password } = await readBody(req);
+      const user = String(username || "").trim().toLowerCase();
       const pw = String(password || "");
       const stored = getSetting("password_hash");
       if (p === "/api/auth/setup") {
-        if (stored) throw bad("La contraseña ya fue creada. Inicia sesión.", 409);
+        if (stored) throw bad("La cuenta ya fue creada. Inicia sesión.", 409);
+        if (!/^[a-z0-9._@-]{3,40}$/.test(user)) throw bad("El usuario debe tener de 3 a 40 letras o números, sin espacios.");
         if (pw.length < 8) throw bad("La contraseña debe tener al menos 8 caracteres.");
+        setSetting("username", user);
         setSetting("password_hash", hashPassword(pw));
-      } else if (!stored || !checkPassword(pw, stored)) {
-        failed(ip); throw bad("Contraseña incorrecta.", 401);
+      } else {
+        const savedUser = getSetting("username");
+        const okPw = !!stored && checkPassword(pw, stored);   // always check the password, even with a wrong user
+        // Account created before usernames existed: the first correct login picks the username.
+        if (okPw && !savedUser && /^[a-z0-9._@-]{3,40}$/.test(user)) setSetting("username", user);
+        const okUser = user === (getSetting("username") || "");
+        if (!okUser || !okPw) { failed(ip); throw bad("Usuario o contraseña incorrectos.", 401); }
       }
       fails.delete(ip);
       return ok({ token: newSession() });
