@@ -12,6 +12,7 @@ const DATA_DIR = process.env.DATA_DIR || "/data";
 const FIRST_NO = +(process.env.FIRST_NO || 2);           // INV-0001 was issued before this system
 const ORIGINS = (process.env.ALLOWED_ORIGINS || "https://apaquig.github.io").split(",").map(s => s.trim()).filter(Boolean);
 const APP_URL = process.env.APP_URL || "https://apaquig.github.io/invoice-LLG/";
+const RP_ID = process.env.RP_ID || new URL(APP_URL).hostname;   // passkeys (Face ID) belong to the page's domain
 const SESSION_DAYS = 120;
 const BACKUP_KEEP = 30;
 
@@ -32,6 +33,14 @@ db.exec(`
     data TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS passkeys (
+    id TEXT PRIMARY KEY,
+    public_key BLOB NOT NULL,
+    alg INTEGER NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
   );
 `);
 
@@ -80,6 +89,37 @@ function failed(ip) {
   if (!f || Date.now() - f.first > 15 * 60e3) fails.set(ip, { first: Date.now(), count: 1 });
   else f.count++;
 }
+
+/* ---------- passkeys (Face ID / Touch ID) ---------- */
+const challenges = new Map();   // challenge -> expiry ms; each one works once
+function newChallenge() {
+  const c = crypto.randomBytes(32).toString("base64url");
+  const t = Date.now();
+  for (const [k, exp] of challenges) if (exp < t) challenges.delete(k);
+  challenges.set(c, t + 5 * 60e3);
+  return c;
+}
+const b64 = v => Buffer.from(String(v || ""), "base64url");
+function checkClient(clientDataB64, type) {
+  let cd;
+  try { cd = JSON.parse(b64(clientDataB64).toString("utf8")); } catch (_) { throw bad("Respuesta de Face ID inválida."); }
+  const exp = challenges.get(cd.challenge);
+  challenges.delete(cd.challenge);
+  if (cd.type !== type || !exp || exp < Date.now()) throw bad("La solicitud de Face ID expiró. Intenta otra vez.", 401);
+  if (!ORIGINS.includes(cd.origin)) throw bad("Origen no permitido.", 401);
+}
+function checkAuthData(ad) {
+  if (ad.length < 37 || !ad.subarray(0, 32).equals(crypto.createHash("sha256").update(RP_ID).digest()))
+    throw bad("Face ID no corresponde a esta página.", 401);
+  if (!(ad[32] & 0x01) || !(ad[32] & 0x04)) throw bad("Face ID no confirmó tu identidad.", 401);
+  return ad.readUInt32BE(33);
+}
+function webauthnUserId() {
+  let id = getSetting("webauthn_user_id");
+  if (!id) { id = crypto.randomBytes(16).toString("base64url"); setSetting("webauthn_user_id", id); }
+  return id;
+}
+const passkeyIds = () => db.prepare("SELECT id FROM passkeys").all().map(r => r.id);
 
 /* ---------- invoices ---------- */
 function nextNo() {
@@ -169,7 +209,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/" && req.method === "GET") { res.writeHead(302, { Location: APP_URL }); return res.end(); }
 
     if (p === "/api/auth/status" && req.method === "GET")
-      return ok({ setup: !!getSetting("password_hash"), needsUsername: !!getSetting("password_hash") && !getSetting("username"), authed: authed(req), ...(authed(req) ? { username: getSetting("username") } : {}) });
+      return ok({ setup: !!getSetting("password_hash"), passkeys: passkeyIds().length, needsUsername: !!getSetting("password_hash") && !getSetting("username"), authed: authed(req), ...(authed(req) ? { username: getSetting("username") } : {}) });
 
     if ((p === "/api/auth/setup" || p === "/api/auth/login") && req.method === "POST") {
       const ip = clientIp(req);
@@ -196,7 +236,54 @@ const server = http.createServer(async (req, res) => {
       return ok({ token: newSession() });
     }
 
+    if (p === "/api/passkey/login-options" && req.method === "POST")
+      return ok({ challenge: newChallenge(), rpId: RP_ID, ids: passkeyIds() });
+
+    if (p === "/api/passkey/login" && req.method === "POST") {
+      const ip = clientIp(req);
+      if (throttled(ip)) throw bad("Demasiados intentos. Espera 15 minutos.", 429);
+      const { id, clientDataJSON, authenticatorData, signature } = await readBody(req);
+      const pk = db.prepare("SELECT * FROM passkeys WHERE id = ?").get(String(id || ""));
+      try {
+        if (!pk) throw bad("Este Face ID ya no está registrado. Entra con tu contraseña.", 401);
+        checkClient(clientDataJSON, "webauthn.get");
+        const ad = b64(authenticatorData);
+        const count = checkAuthData(ad);
+        const signed = Buffer.concat([ad, crypto.createHash("sha256").update(b64(clientDataJSON)).digest()]);
+        const key = crypto.createPublicKey({ key: Buffer.from(pk.public_key), format: "der", type: "spki" });
+        if (!crypto.verify("sha256", signed, key, b64(signature))) throw bad("Face ID no válido.", 401);
+        if (count && pk.sign_count && count <= pk.sign_count) throw bad("Face ID no válido.", 401);
+        db.prepare("UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?").run(count, now(), pk.id);
+      } catch (e) { failed(ip); throw e; }
+      fails.delete(ip);
+      return ok({ token: newSession(), username: getSetting("username") || "" });
+    }
+
     if (!authed(req)) throw bad("Inicia sesión.", 401);
+
+    if (p === "/api/passkey/register-options" && req.method === "POST")
+      return ok({ challenge: newChallenge(), rpId: RP_ID, userId: webauthnUserId(), username: getSetting("username") || "ggl", ids: passkeyIds() });
+
+    if (p === "/api/passkey/register" && req.method === "POST") {
+      const { id, clientDataJSON, authenticatorData, publicKey, alg } = await readBody(req);
+      if (!/^[A-Za-z0-9_-]{16,1400}$/.test(String(id || ""))) throw bad("Respuesta de Face ID inválida.");
+      if (![-7, -257].includes(alg)) throw bad("Este teléfono no es compatible con Face ID aquí.");
+      checkClient(clientDataJSON, "webauthn.create");
+      const ad = b64(authenticatorData);
+      const count = checkAuthData(ad);
+      if (!(ad[32] & 0x40) || ad.length < 55) throw bad("Respuesta de Face ID inválida.");
+      const idLen = ad.readUInt16BE(53);
+      if (!ad.subarray(55, 55 + idLen).equals(b64(id))) throw bad("Respuesta de Face ID inválida.");
+      const der = b64(publicKey);
+      try { crypto.createPublicKey({ key: der, format: "der", type: "spki" }); } catch (_) { throw bad("Respuesta de Face ID inválida."); }
+      db.prepare("INSERT OR REPLACE INTO passkeys (id, public_key, alg, sign_count, created_at) VALUES (?, ?, ?, ?, ?)").run(id, der, alg, count, now());
+      return ok({ ok: true, passkeys: passkeyIds().length });
+    }
+
+    if (p === "/api/passkeys" && req.method === "DELETE") {
+      db.exec("DELETE FROM passkeys");
+      return ok({ ok: true });
+    }
 
     if (p === "/api/auth/logout" && req.method === "POST") {
       const t = /^Bearer (.+)$/.exec(req.headers.authorization)[1];

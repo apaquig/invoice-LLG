@@ -211,6 +211,7 @@ header>div:last-child{flex:1}
     </div>
     <div class="card">
       <h2>Cuenta</h2>
+      <button class="btn full hide" id="faceSetBtn" style="margin-bottom:8px"></button>
       <button class="btn full" id="pwBtn">Cambiar contraseña</button>
       <button class="btn full" id="logoutBtn" style="margin-top:8px;color:#B3261E;border-color:#B3261E">Cerrar sesión</button>
     </div>
@@ -235,6 +236,7 @@ header>div:last-child{flex:1}
     <div id="authNewBox" class="hide"><label for="authNew">Contraseña nueva</label><input id="authNew" type="password" autocomplete="new-password" minlength="8"></div>
     <p class="hint" id="authErr" style="color:#B3261E;min-height:18px"></p>
     <button class="btn pri full" id="authBtn" type="submit">Entrar</button>
+    <button class="btn full hide" id="faceBtn" type="button" style="margin-top:8px"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M7 3H5a2 2 0 0 0-2 2v2M17 3h2a2 2 0 0 1 2 2v2M7 21H5a2 2 0 0 1-2-2v-2M17 21h2a2 2 0 0 0 2-2v-2M9 9v1M15 9v1M12 9v4h-1M9 16c1.7 1.3 4.3 1.3 6 0"/></svg> Entrar con Face ID</button>
     <button class="btn full hide" id="authCancel" type="button" style="margin-top:8px">Cancelar</button>
   </form>
 </div>
@@ -553,6 +555,7 @@ $("legacyBtn").onclick = async () => {
 };
 
 /* ---------- login ---------- */
+function hideAuth(){ $("auth").classList.add("hide"); document.documentElement.classList.remove("noscroll"); }
 let authMode = "login";
 function showAuth(mode){
   authMode = mode || authMode;
@@ -568,6 +571,8 @@ function showAuth(mode){
   $("authNewBox").classList.toggle("hide", m !== "change");
   $("authCancel").classList.toggle("hide", m !== "change");
   $("authBtn").textContent = m === "setup" ? "Crear cuenta y entrar" : m === "change" ? "Guardar" : "Entrar";
+  $("faceBtn").classList.add("hide"); if (m === "login") prepFaceLogin();
+  if (m === "login" && faceCount && canFace && store.get("ggl_face", "") === "1") return;   // Face ID is ready: don't pop up the keyboard
   setTimeout(() => (m !== "change" && !$("authUser").value ? $("authUser") : $("authPw")).focus(), 50);
 }
 $("authForm").addEventListener("submit", async e => {
@@ -581,13 +586,79 @@ $("authForm").addEventListener("submit", async e => {
     const d = m === "change"
       ? await api("/api/auth/password", {method: "POST", body: {current: pw, password: $("authNew").value}, auth: true})
       : await api(m === "setup" ? "/api/auth/setup" : "/api/auth/login", {method: "POST", body: {username: user, password: pw}, auth: true});
-    setToken(d.token); if (m !== "change") store.set("ggl_user", user); ($("auth").classList.add("hide"), document.documentElement.classList.remove("noscroll"));
-    if (m === "change") toast("Contraseña cambiada."); else await start();
+    setToken(d.token); if (m !== "change") store.set("ggl_user", user); hideAuth();
+    if (m === "change") toast("Contraseña cambiada."); else { await start(); offerFace(false); }
   } catch (err) { $("authErr").textContent = err.message; }
   $("authBtn").classList.remove("busy");
 });
-$("authCancel").onclick = () => ($("auth").classList.add("hide"), document.documentElement.classList.remove("noscroll"));
+$("authCancel").onclick = () => hideAuth();
 $("pwBtn").onclick = () => showAuth("change");
+
+/* ---------- Face ID (passkeys) ---------- */
+const canFace = !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+let faceOpts = null, faceCount = 0;
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const credList = ids => ids.map(id => ({type: "public-key", id: unb64u(id)}));
+// Options are fetched ahead of time so Face ID starts right inside the tap (Safari requires that).
+async function prepFaceLogin(){
+  faceOpts = null;
+  if (canFace && faceCount) { try { faceOpts = await api("/api/passkey/login-options", {method: "POST", auth: true}); } catch (_) {} }
+  $("faceBtn").classList.toggle("hide", !faceOpts || authMode !== "login");
+}
+$("faceBtn").onclick = () => {
+  const o = faceOpts; if (!o) return prepFaceLogin();
+  faceOpts = null; $("authErr").textContent = "";
+  navigator.credentials.get({publicKey: {challenge: unb64u(o.challenge), rpId: o.rpId, allowCredentials: credList(o.ids), userVerification: "required", timeout: 60000}})
+    .then(async c => {
+      const r = c.response;
+      $("faceBtn").classList.add("busy");
+      const d = await api("/api/passkey/login", {method: "POST", auth: true, body: {id: c.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature)}});
+      setToken(d.token); if (d.username) store.set("ggl_user", d.username); store.set("ggl_face", "1"); hideAuth(); await start();
+    })
+    .catch(err => { $("authErr").textContent = err.name === "NotAllowedError" ? "Face ID cancelado. Intenta otra vez o usa tu contraseña." : err.message; })
+    .finally(() => { $("faceBtn").classList.remove("busy"); if (!token) prepFaceLogin(); });
+};
+async function offerFace(force){
+  if (!canFace) { if (force) toast("Este navegador no permite Face ID."); return; }
+  if (!force && store.get("ggl_face", "")) return;
+  let o; try { o = await api("/api/passkey/register-options", {method: "POST"}); } catch (err) { if (force) toast(err.message); return; }
+  $("mTitle").textContent = "Entrar con Face ID";
+  $("mText").textContent = "¿Quieres entrar con Face ID en este teléfono? Así no tendrás que escribir la contraseña.";
+  $("modal").classList.remove("hide");
+  const close = () => { $("modal").classList.add("hide"); $("mYes").onclick = $("mNo").onclick = null; };
+  $("mNo").onclick = () => { close(); if (!force) store.set("ggl_face", "no"); };
+  $("mYes").onclick = () => {
+    close();
+    navigator.credentials.create({publicKey: {
+      challenge: unb64u(o.challenge), rp: {id: o.rpId, name: "Facturas GGL"},
+      user: {id: unb64u(o.userId), name: o.username, displayName: o.username},
+      pubKeyCredParams: [{type: "public-key", alg: -7}, {type: "public-key", alg: -257}],
+      authenticatorSelection: {authenticatorAttachment: "platform", residentKey: "required", userVerification: "required"},
+      excludeCredentials: credList(o.ids), attestation: "none", timeout: 60000}})
+      .then(async c => {
+        const r = c.response;
+        if (!r.getPublicKey) throw new Error("Actualiza tu iPhone para usar Face ID aquí.");
+        const d = await api("/api/passkey/register", {method: "POST", body: {id: c.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.getAuthenticatorData()), publicKey: b64u(r.getPublicKey()), alg: r.getPublicKeyAlgorithm()}});
+        faceCount = d.passkeys; store.set("ggl_face", "1"); toast("Face ID activado."); faceSetUI();
+      })
+      .catch(err => {
+        if (err.name === "InvalidStateError") { store.set("ggl_face", "1"); faceSetUI(); return toast("Este teléfono ya tiene Face ID activado."); }
+        toast(err.name === "NotAllowedError" ? "Face ID cancelado." : err.message);
+      });
+  };
+}
+function faceSetUI(){
+  const on = store.get("ggl_face", "") === "1" && faceCount > 0;
+  $("faceSetBtn").classList.toggle("hide", !canFace);
+  $("faceSetBtn").textContent = on ? "Quitar Face ID" : "Activar Face ID";
+}
+$("faceSetBtn").onclick = async () => {
+  if (!(store.get("ggl_face", "") === "1" && faceCount > 0)) return offerFace(true);
+  if (!(await ask("Quitar Face ID", "Ya no podrás entrar con Face ID; tendrás que usar tu contraseña. ¿Continuar?"))) return;
+  try { await api("/api/passkeys", {method: "DELETE"}); faceCount = 0; store.set("ggl_face", "no"); faceSetUI(); toast("Face ID quitado."); } catch (err) { toast(err.message); }
+};
+faceSetUI();
 $("logoutBtn").onclick = async () => {
   if (!(await ask("Cerrar sesión", "¿Salir en este dispositivo?"))) return;
   try { await api("/api/auth/logout", {method: "POST"}); } catch (_) {}
@@ -627,6 +698,7 @@ $("authLogo").src = LOGO;
 (async () => {
   try {
     const st = await api("/api/auth/status", {auth: true});
+    faceCount = st.passkeys || 0; faceSetUI();
     if (!st.setup) return showAuth("setup");
     if (!st.authed) { setToken(""); showAuth("login");
       return; }
