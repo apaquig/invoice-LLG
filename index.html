@@ -95,6 +95,7 @@ html.boot,html.boot body{background:var(--g);overflow:hidden}html.boot body>*{vi
 /* responsive */
 input,select{min-height:46px}textarea{min-height:64px}
 input[type=number]{-moz-appearance:textfield}
+input.auto{background:#EEF1EF;color:var(--g);font-weight:700;pointer-events:none}
 input::-webkit-outer-spin-button,input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 input[type=date]{display:block;text-align:left;line-height:24px}
 input[type=date]::-webkit-date-and-time-value{text-align:left}
@@ -154,7 +155,7 @@ header>div:last-child{flex:1}
     <div class="card">
       <h2><b>2</b>Invoice</h2>
       <div class="row">
-        <div><label for="fNo">Invoice #</label><input id="fNo" type="number" inputmode="numeric" min="1"></div>
+        <div><label for="fNo">Invoice #</label><input id="fNo" type="text" readonly tabindex="-1" class="auto" title="Se asigna automáticamente"></div>
         <div><label for="fDate">Issue date</label><input id="fDate" type="date"></div>
       </div>
       <label for="fTerms">Payment terms</label>
@@ -273,7 +274,7 @@ let S = store.get("ggl_draft", null) || blank();
 const F = {cName:["c","name"], cStreet:["c","street"], cCity:["c","city"], cEmail:["c","email"], cPhone:["c","phone"],
   fNo:["no"], fDate:["date"], fTerms:["terms"], fProj:["proj"], fPO:["po"], fDisc:["disc"], fTax:["tax"], fPaid:["paid"], fNotes:["notes"]};
 function fillForm(){
-  for (const [id, p] of Object.entries(F)) $(id).value = p.length === 2 ? S[p[0]][p[1]] : S[p[0]];
+  for (const [id, p] of Object.entries(F)) $(id).value = id === "fNo" ? invNo(S.no) : p.length === 2 ? S[p[0]][p[1]] : S[p[0]];
   renderItems(); update();
 }
 for (const [id, p] of Object.entries(F)) $(id).addEventListener("input", () => {
@@ -484,6 +485,7 @@ async function saveHist(){
 async function sharePDF(){
   const msg = problems(); if (msg) return toast(msg);
   if (!window.jspdf) return toast("No cargó el generador de PDF. Recarga la página.");
+  if (!hist.some(h => h.no === S.no)) { try { await loadHist(); bumpIfBlank(); } catch (_) {} }
   const name = invNo(S.no) + " - " + S.c.name.trim().replace(/[\\/:*?"<>|]/g, "") + ".pdf";
   const exists = hist.find(h => h.no === S.no);
   if (exists && exists.client.trim() !== S.c.name.trim() && !(await ask("Número repetido", invNo(S.no) + " ya se usó para " + exists.client + ". ¿Reemplazarla?"))) return;
@@ -669,9 +671,9 @@ $("logoutBtn").onclick = async () => {
   setToken(""); hist = []; renderHist(); showAuth("login");
 };
 
+// The number is automatic: an invoice not saved yet always takes the next free number.
 function bumpIfBlank(){
-  const blankForm = !S.c.name && !S.items.some(i => i.d);
-  if (blankForm && S.no !== nextNo()) { S.no = nextNo(); fillForm(); }
+  if (!hist.some(h => h.no === S.no) && S.no !== nextNo()) { S.no = nextNo(); fillForm(); }
 }
 async function start(){
   try { await loadHist(); bumpIfBlank(); } catch (err) { toast(err.message); }
