@@ -8,7 +8,7 @@ services:
     restart: unless-stopped
     environment:
       ALLOWED_ORIGINS: https://apaquig.github.io
-      FIRST_NO: "2"
+      FIRST_NO: "1"
     ports:
       - "127.0.0.1:3300:8080"
     volumes:
