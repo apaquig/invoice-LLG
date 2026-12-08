@@ -11,6 +11,7 @@ const PORT = +(process.env.PORT || 8080);
 const DATA_DIR = process.env.DATA_DIR || "/data";
 const FIRST_NO = +(process.env.FIRST_NO || 2);           // INV-0001 was issued before this system
 const ORIGINS = (process.env.ALLOWED_ORIGINS || "https://apaquig.github.io").split(",").map(s => s.trim()).filter(Boolean);
+const APP_URL = process.env.APP_URL || "https://apaquig.github.io/invoice-LLG/";
 const SESSION_DAYS = 120;
 const BACKUP_KEEP = 30;
 
@@ -164,6 +165,8 @@ const server = http.createServer(async (req, res) => {
   const ok = (obj, code = 200) => send(res, code, obj, origin);
   try {
     if (p === "/api/health") return ok({ status: "ok" });
+    // Someone opened the API address in a browser: send them to the invoice page.
+    if (p === "/" && req.method === "GET") { res.writeHead(302, { Location: APP_URL }); return res.end(); }
 
     if (p === "/api/auth/status" && req.method === "GET")
       return ok({ setup: !!getSetting("password_hash"), authed: authed(req) });
