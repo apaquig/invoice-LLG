@@ -86,6 +86,9 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--g2);border-color
 html.noscroll,html.noscroll body{overflow:hidden;height:100%;overscroll-behavior:none}
 .auth .card{width:100%;max-width:380px;padding:22px}
 .auth .logo{background:#fff;border-radius:10px;display:flex;justify-content:center;margin-bottom:14px}.auth .logo img{height:70px}
+.pw{position:relative}.pw input{padding-right:50px}
+.pw .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;background:none;color:var(--mut);display:grid;place-items:center;cursor:pointer;padding:0}
+.pw .eye.on{color:var(--g)}
 .auth h2{font-size:20px;justify-content:center;text-align:center}
 .auth #authHint{text-align:center}
 html.boot,html.boot body{background:var(--g);overflow:hidden}html.boot body>*{visibility:hidden}
@@ -560,13 +563,29 @@ $("legacyBtn").onclick = async () => {
   } catch (err) { toast(err.message); }
 };
 
+/* ---------- show / hide password ---------- */
+const EYE = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+for (const id of ["authPw", "authPw2", "authNew"]) {
+  const inp = $(id), box = document.createElement("div"), b = document.createElement("button");
+  box.className = "pw"; inp.parentNode.insertBefore(box, inp); box.appendChild(inp);
+  b.type = "button"; b.className = "eye"; b.innerHTML = EYE; b.setAttribute("aria-label", "Ver contraseña");
+  b.onclick = () => {
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password"; b.innerHTML = show ? EYE_OFF : EYE; b.classList.toggle("on", show);
+    b.setAttribute("aria-label", show ? "Ocultar contraseña" : "Ver contraseña");
+  };
+  box.appendChild(b);
+}
+function hidePasswords(){ document.querySelectorAll(".pw input").forEach(i => { if (i.type === "text") i.nextSibling.click(); }); }
+
 /* ---------- login ---------- */
-function hideAuth(){ $("auth").classList.add("hide"); document.documentElement.classList.remove("noscroll"); }
+function hideAuth(){ hidePasswords(); $("auth").classList.add("hide"); document.documentElement.classList.remove("noscroll"); }
 let authMode = "login";
 function showAuth(mode){
   authMode = mode || authMode;
   const m = authMode;
-  $("auth").classList.remove("hide"); document.documentElement.classList.add("noscroll"); $("authErr").textContent = ""; $("authPw").value = ""; $("authPw2").value = ""; $("authNew").value = "";
+  $("auth").classList.remove("hide"); document.documentElement.classList.add("noscroll"); $("authErr").textContent = ""; $("authPw").value = ""; $("authPw2").value = ""; $("authNew").value = ""; hidePasswords();
   $("authUser").value = store.get("ggl_user", "");
   $("authUserBox").classList.toggle("hide", m === "change");
   $("authTitle").textContent = m === "setup" ? "Crea tu cuenta" : m === "change" ? "Cambiar contraseña" : "Iniciar sesión";
