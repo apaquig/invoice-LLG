@@ -256,7 +256,7 @@ const store = { get(k, def){ try { const v = localStorage.getItem(k); return v ?
                 set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} } };
 
 $("logoImg").src = LOGO;
-const API = (store.get("ggl_api", "") || "https://facturas-api.viralkit.site").replace(/\/+$/, "");
+const API = (store.get("ggl_api", "") || "https://viralkit.site/facturas-api").replace(/\/+$/, "");
 let token = store.get("ggl_token", "");
 let hist = [];   // summaries from the server, ascending by number
 const nextNo = () => Math.max(FIRST_NO - 1, ...hist.map(h => h.no)) + 1;

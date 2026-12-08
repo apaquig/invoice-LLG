@@ -1,5 +1,5 @@
 # GGL invoices API. Deployed at /opt/ggl-facturas on the VPS; host nginx proxies
-# https://facturas-api.viralkit.site -> 127.0.0.1:3300.
+# https://viralkit.site/facturas-api/ -> 127.0.0.1:3300 (location in /etc/nginx/sites-available/viralkit).
 services:
   api:
     build: .
