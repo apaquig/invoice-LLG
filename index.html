@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" class="boot">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -86,7 +86,9 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--g2);border-color
 html.noscroll,html.noscroll body{overflow:hidden;height:100%;overscroll-behavior:none}
 .auth .card{width:100%;max-width:380px;padding:22px}
 .auth .logo{background:#fff;border-radius:10px;display:flex;justify-content:center;margin-bottom:14px}.auth .logo img{height:70px}
-.auth h2{font-size:20px;text-align:center}
+.auth h2{font-size:20px;justify-content:center;text-align:center}
+.auth #authHint{text-align:center}
+html.boot,html.boot body{background:var(--g);overflow:hidden}html.boot body>*{visibility:hidden}
 .busy{opacity:.6;pointer-events:none}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:10;padding:16px}
 .modal .card{max-width:420px;width:100%}
@@ -559,7 +561,7 @@ function showAuth(mode){
   $("authUser").value = store.get("ggl_user", "");
   $("authUserBox").classList.toggle("hide", m === "change");
   $("authTitle").textContent = m === "setup" ? "Crea tu cuenta" : m === "change" ? "Cambiar contraseña" : "Iniciar sesión";
-  $("authHint").textContent = m === "setup" ? "Es la primera vez. Elige tu usuario (sin espacios) y una contraseña de al menos 8 caracteres; con ellos entrarás desde cualquier teléfono." : m === "change" ? "" : "Facturas de GGL Rack Installation LLC";
+  $("authHint").textContent = m === "setup" ? "Elige un usuario y una contraseña (mínimo 8 caracteres)." : m === "change" ? "" : "Ingresa con tu usuario y contraseña.";
   $("authPwLbl").textContent = m === "change" ? "Contraseña actual" : "Contraseña";
   $("authPw").autocomplete = m === "setup" ? "new-password" : "current-password";
   $("authPw2Box").classList.toggle("hide", m !== "setup");
@@ -627,10 +629,10 @@ $("authLogo").src = LOGO;
     const st = await api("/api/auth/status", {auth: true});
     if (!st.setup) return showAuth("setup");
     if (!st.authed) { setToken(""); showAuth("login");
-      if (st.needsUsername) $("authHint").textContent = "Ahora también se pide un usuario. Escribe el usuario que quieras usar (sin espacios) y tu contraseña de siempre; desde hoy entrarás con los dos.";
       return; }
     await start();
-  } catch (err) { toast(err.message); }
+  } catch (err) { if (!token) showAuth("login"); toast(err.message); }
+  finally { document.documentElement.classList.remove("boot"); }
 })();
 }
 </script>
