@@ -67,7 +67,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--g2);border-color
 .paper table.tots{width:234px;margin:16px 0 0 auto;font-size:11px;border-collapse:collapse}
 .paper table.tots td{background:#fff;border:1px solid #3a3f3c;padding:6px 10px;color:var(--ink)}
 .paper table.tots td:first-child{width:46%;text-align:center}
-.paper table.tots td:last-child{text-align:right}
+.paper table.tots td:last-child{text-align:right}.paper table.tots td:empty::after{content:"\00a0"}
 .paper table.tots tr.fin td{font-weight:700;font-size:12px}
 .paper .nt{font-size:10px;color:var(--mut);margin-top:22px;white-space:pre-wrap}
 .paper .nt b{display:block;color:var(--g);font-size:9.5px;margin-bottom:3px}
@@ -182,7 +182,7 @@ header>div:last-child{flex:1}
         <div><label for="fTax">Sales tax %</label><input id="fTax" type="number" inputmode="decimal" min="0" max="25" step="0.001" placeholder="0"></div>
         <div><label for="fPaid">Paid $</label><input id="fPaid" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0"></div>
       </div>
-      <p class="hint">Sales tax 0 = "Not applicable" on the invoice.</p>
+      <p class="hint">Sales tax 0 = Tax queda en blanco en la factura.</p>
       <label for="fNotes">Note for the client (optional)</label>
       <textarea id="fNotes" rows="2"></textarea>
       <div class="sum" id="sum" style="margin-top:12px"></div>
@@ -359,7 +359,7 @@ function clientLines(){
 function totRows(k){
   const r = [["Subtotal", money(k.sub)]];
   if (k.disc) r.push(["Discount", money(-k.disc)]);
-  r.push(k.rate ? ["Tax (" + k.rate + "%)", money(k.tax)] : ["Tax", "Not applicable"]);
+  r.push(k.rate ? ["Tax (" + k.rate + "%)", money(k.tax)] : ["Tax", ""]);
   if (k.paid) { r.push(["Total", money(k.total)]); r.push(["Paid", money(-k.paid)]); }
   return r;
 }
