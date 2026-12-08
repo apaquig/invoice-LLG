@@ -82,6 +82,11 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--g2);border-color
 .toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#1E2522;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:9;max-width:90vw;text-align:center}
 .toast.on{opacity:1}
 .hide{display:none!important}
+.auth{position:fixed;inset:0;background:var(--g);z-index:20;display:grid;place-items:center;padding:20px;overflow:auto}
+.auth .card{width:100%;max-width:380px;padding:22px}
+.auth .logo{background:#fff;border-radius:10px;display:flex;justify-content:center;margin-bottom:14px}.auth .logo img{height:70px}
+.auth h2{font-size:20px}
+.busy{opacity:.6;pointer-events:none}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:10;padding:16px}
 .modal .card{max-width:420px;width:100%}
 /* responsive */
@@ -192,12 +197,19 @@ header>div:last-child{flex:1}
       <h2>Facturas guardadas</h2>
       <table class="hist"><tbody id="histBody"></tbody></table>
       <p class="hint" id="histEmpty">Todavía no hay facturas. Se guardan solas cuando descargas el PDF.</p>
-      <p class="hint">Se guardan en este teléfono (en Safari). Si borras los datos de Safari, se borra el historial.</p>
+      <p class="hint">Se guardan en tu servidor: las ves desde cualquier teléfono o computadora donde inicies sesión.</p>
+      <div class="hide" id="legacyBox" style="margin-top:12px"><button class="btn full" id="legacyBtn">Subir las facturas guardadas en este teléfono</button></div>
     </div>
     <div class="card">
       <h2>Copia de seguridad</h2>
+      <p class="hint" style="margin:0 0 10px">El servidor guarda una copia automática cada día. También puedes guardar una en tu teléfono.</p>
       <div class="row"><button class="btn" id="expBtn">Guardar copia</button><button class="btn" id="impBtn">Restaurar copia</button></div>
       <input type="file" id="impFile" accept=".json,application/json" class="hide">
+    </div>
+    <div class="card">
+      <h2>Cuenta</h2>
+      <button class="btn full" id="pwBtn">Cambiar contraseña</button>
+      <button class="btn full" id="logoutBtn" style="margin-top:8px;color:#B3261E;border-color:#B3261E">Cerrar sesión</button>
     </div>
   </div>
 </main>
@@ -207,6 +219,21 @@ header>div:last-child{flex:1}
   <button class="btn or" id="pdfBtn">Descargar PDF</button>
 </div>
 <div class="toast" id="toast"></div>
+<div class="auth hide" id="auth">
+  <form class="card" id="authForm" autocomplete="on">
+    <div class="logo"><img id="authLogo" alt="GGL"></div>
+    <h2 id="authTitle">Iniciar sesión</h2>
+    <p class="hint" id="authHint" style="margin:0 0 6px"></p>
+    <input type="text" name="username" value="GGL" autocomplete="username" class="hide" aria-hidden="true" tabindex="-1">
+    <label for="authPw" id="authPwLbl">Contraseña</label>
+    <input id="authPw" type="password" autocomplete="current-password" required minlength="8">
+    <div id="authPw2Box" class="hide"><label for="authPw2">Repite la contraseña</label><input id="authPw2" type="password" autocomplete="new-password"></div>
+    <div id="authNewBox" class="hide"><label for="authNew">Contraseña nueva</label><input id="authNew" type="password" autocomplete="new-password" minlength="8"></div>
+    <p class="hint" id="authErr" style="color:#B3261E;min-height:18px"></p>
+    <button class="btn pri full" id="authBtn" type="submit">Entrar</button>
+    <button class="btn full hide" id="authCancel" type="button" style="margin-top:8px">Cancelar</button>
+  </form>
+</div>
 <div class="modal hide" id="modal"><div class="card"><h2 id="mTitle"></h2><p id="mText" style="margin:0 0 14px"></p>
   <div class="row"><button class="btn" id="mNo">Cancelar</button><button class="btn pri" id="mYes">Sí</button></div></div></div>
 
@@ -229,7 +256,9 @@ const store = { get(k, def){ try { const v = localStorage.getItem(k); return v ?
                 set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} } };
 
 $("logoImg").src = LOGO;
-let hist = store.get("ggl_hist", []);
+const API = (store.get("ggl_api", "") || "https://facturas-api.viralkit.site").replace(/\/+$/, "");
+let token = store.get("ggl_token", "");
+let hist = [];   // summaries from the server, ascending by number
 const nextNo = () => Math.max(FIRST_NO - 1, ...hist.map(h => h.no)) + 1;
 const blank = () => ({no: nextNo(), date: todayISO(), terms: "Due upon receipt", proj: "", po: "",
   c: {name:"", attn:"", street:"", city:"", email:"", phone:""}, items: [{d:"", q:1, r:""}], disc:"", tax:"", paid:"", notes:""});
@@ -248,7 +277,7 @@ for (const [id, p] of Object.entries(F)) $(id).addEventListener("input", () => {
   update();
 });
 function fillClient(name){
-  const h = [...hist].reverse().find(x => x.c && x.c.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const h = [...hist].reverse().find(x => x.c && (x.c.name || "").trim().toLowerCase() === name.trim().toLowerCase());
   if (!h) return;
   for (const k of ["attn","street","city","email","phone"]) if (!S.c[k]) { S.c[k] = h.c[k] || ""; }
   for (const [id, p] of Object.entries(F)) if (p[0] === "c") $(id).value = S.c[p[1]];
@@ -420,30 +449,46 @@ function problems(){
   if (k.lines.some(it => !it.d.trim())) return "Hay un servicio sin descripción.";
   return "";
 }
-function saveHist(){
+async function api(path, opts = {}){
+  let r;
+  try {
+    r = await fetch(API + path, {method: opts.method || "GET", headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})},
+      body: opts.body ? JSON.stringify(opts.body) : undefined});
+  } catch (_) { throw new Error("Sin conexión con el servidor. Revisa tu internet e intenta otra vez."); }
+  let d = {}; try { d = await r.json(); } catch (_) {}
+  if (r.status === 401 && !opts.auth) { setToken(""); showAuth(); throw new Error("Tu sesión terminó. Vuelve a entrar."); }
+  if (!r.ok) throw new Error(d.error || "Error del servidor (" + r.status + ").");
+  return d;
+}
+function setToken(t){ token = t; store.set("ggl_token", t); }
+async function loadHist(){
+  hist = (await api("/api/invoices")).sort((a, b) => a.no - b.no);
+  renderHist(); refreshClients(); update();
+}
+async function saveHist(){
   const k = calc();
-  const rec = {no: S.no, date: S.date, c: {...S.c}, total: k.total, paid: k.paid, status: k.bal <= 0 ? "Pagada" : (k.paid ? "Pago parcial" : "Emitida"), data: JSON.parse(JSON.stringify(S))};
-  const i = hist.findIndex(h => h.no === S.no);
-  if (i >= 0) { rec.status = hist[i].status === "Anulada" ? "Anulada" : rec.status; hist[i] = rec; } else hist.push(rec);
-  hist.sort((a, b) => a.no - b.no); store.set("ggl_hist", hist); renderHist(); refreshClients();
+  await api("/api/invoices/" + S.no, {method: "PUT", body: {data: JSON.parse(JSON.stringify(S)), total: k.total, paid: k.paid}});
+  await loadHist();
 }
 
 async function sharePDF(){
   const msg = problems(); if (msg) return toast(msg);
-  if (!window.jspdf) { toast("Abriendo la opción de imprimir…"); return window.print(); }
+  if (!window.jspdf) return toast("No cargó el generador de PDF. Recarga la página.");
   const name = invNo(S.no) + " - " + S.c.name.trim().replace(/[\\/:*?"<>|]/g, "") + ".pdf";
   const exists = hist.find(h => h.no === S.no);
-  if (exists && exists.c.name.trim() !== S.c.name.trim() && !(await ask("Número repetido", invNo(S.no) + " ya se usó para " + exists.c.name + ". ¿Reemplazarla?"))) return;
+  if (exists && exists.client.trim() !== S.c.name.trim() && !(await ask("Número repetido", invNo(S.no) + " ya se usó para " + exists.client + ". ¿Reemplazarla?"))) return;
+  const btn = $("pdfBtn"); btn.classList.add("busy");
+  try { await saveHist(); } catch (e) { btn.classList.remove("busy"); return toast("No se guardó: " + e.message); }
+  btn.classList.remove("busy");
   const blob = buildPDF().output("blob");
-  saveHist();
   const file = new File([blob], name, {type: "application/pdf"});
   try {
-    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: invNo(S.no)}); return toast("Listo. " + invNo(S.no) + " guardada en el historial."); }
-  } catch (e) { if (e.name === "AbortError") return; }
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: invNo(S.no)}); return toast("Listo. " + invNo(S.no) + " guardada."); }
+  } catch (e) { if (e.name === "AbortError") return toast(invNo(S.no) + " guardada."); }
   const url = URL.createObjectURL(blob), a = document.createElement("a");
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  toast("PDF descargado. " + invNo(S.no) + " guardada en el historial.");
+  toast("PDF descargado. " + invNo(S.no) + " guardada.");
 }
 $("pdfBtn").onclick = sharePDF;
 
@@ -451,41 +496,104 @@ function renderHist(){
   $("histEmpty").classList.toggle("hide", hist.length > 0);
   $("histBody").innerHTML = [...hist].reverse().map(h => `
     <tr><td class="no">${esc(invNo(h.no))}<br><span class="pill">${esc(longDate(parseISO(h.date)))}</span></td>
-    <td>${esc(h.c.name)}<br><select data-st="${h.no}">${["Emitida","Pago parcial","Pagada","Anulada"].map(s => `<option${s === h.status ? " selected" : ""}>${s}</option>`).join("")}</select></td>
+    <td>${esc(h.client)}<br><select data-st="${h.no}">${["Emitida","Pago parcial","Pagada","Anulada"].map(s => `<option${s === h.status ? " selected" : ""}>${s}</option>`).join("")}</select></td>
     <td class="m">${money(h.total)}<br><button class="x" style="color:var(--g)" data-open="${h.no}">Abrir</button><button class="x" data-rm="${h.no}">Borrar</button></td></tr>`).join("");
   $("hdrNext").textContent = "Próxima factura: " + invNo(nextNo());
+  const legacy = store.get("ggl_hist", []);
+  $("legacyBox").classList.toggle("hide", !legacy.length);
 }
-$("histBody").addEventListener("change", e => {
-  const n = +e.target.dataset.st; const h = hist.find(x => x.no === n); if (!h) return;
-  h.status = e.target.value; store.set("ggl_hist", hist);
+$("histBody").addEventListener("change", async e => {
+  const n = +e.target.dataset.st; if (!n) return;
+  try { await api("/api/invoices/" + n, {method: "PATCH", body: {status: e.target.value}}); const h = hist.find(x => x.no === n); if (h) h.status = e.target.value; toast(invNo(n) + ": " + e.target.value); }
+  catch (err) { toast(err.message); loadHist().catch(() => {}); }
 });
 $("histBody").addEventListener("click", async e => {
   const o = e.target.dataset.open, r = e.target.dataset.rm;
-  if (o) { const h = hist.find(x => x.no === +o); S = JSON.parse(JSON.stringify(h.data)); fillForm(); show("new"); scrollTo(0, 0); toast("Abierta " + invNo(h.no) + ". Puedes cambiarla y volver a descargarla."); }
-  if (r && await ask("Borrar factura", "¿Borrar " + invNo(+r) + " del historial? No se puede deshacer.")) { hist = hist.filter(x => x.no !== +r); store.set("ggl_hist", hist); renderHist(); update(); }
+  try {
+    if (o) { const d = await api("/api/invoices/" + o); S = {...blank(), ...d.data, no: d.no}; fillForm(); show("new"); scrollTo(0, 0); toast("Abierta " + invNo(d.no) + ". Puedes cambiarla y volver a descargarla."); }
+    if (r && await ask("Borrar factura", "¿Borrar " + invNo(+r) + " del servidor? No se puede deshacer.")) { await api("/api/invoices/" + r, {method: "DELETE"}); await loadHist(); toast(invNo(+r) + " borrada."); }
+  } catch (err) { toast(err.message); }
 });
 
 $("newBtn").onclick = async () => {
-  if ((S.c.name || S.items.some(i => i.d)) && !hist.some(h => h.no === S.no) && !(await ask("Factura nueva", "La factura actual no se ha descargado. ¿Empezar otra de todos modos?"))) return;
+  if ((S.c.name || S.items.some(i => i.d)) && !hist.some(h => h.no === S.no) && !(await ask("Factura nueva", "La factura actual no se ha guardado. ¿Empezar otra de todos modos?"))) return;
   S = blank(); fillForm(); scrollTo(0, 0);
 };
 
-$("expBtn").onclick = () => {
-  const blob = new Blob([JSON.stringify({hist}, null, 1)], {type: "application/json"});
-  const file = new File([blob], "GGL_historial_" + todayISO() + ".json", {type: "application/json"});
-  if (navigator.canShare && navigator.canShare({files: [file]})) return navigator.share({files: [file]}).catch(() => {});
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+$("expBtn").onclick = async () => {
+  try {
+    const d = await api("/api/export");
+    const blob = new Blob([JSON.stringify(d, null, 1)], {type: "application/json"});
+    const file = new File([blob], "GGL_facturas_" + todayISO() + ".json", {type: "application/json"});
+    if (navigator.canShare && navigator.canShare({files: [file]})) return navigator.share({files: [file]}).catch(() => {});
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+  } catch (err) { toast(err.message); }
 };
 $("impBtn").onclick = () => $("impFile").click();
 $("impFile").onchange = async e => {
   try {
     const d = JSON.parse(await e.target.files[0].text());
-    if (!Array.isArray(d.hist)) throw 0;
-    for (const h of d.hist) { const i = hist.findIndex(x => x.no === h.no); if (i >= 0) hist[i] = h; else hist.push(h); }
-    hist.sort((a, b) => a.no - b.no); store.set("ggl_hist", hist); renderHist(); update(); toast("Historial restaurado.");
-  } catch (_) { toast("Ese archivo no es una copia válida."); }
+    const list = Array.isArray(d.invoices) ? d.invoices : Array.isArray(d.hist) ? d.hist : null;
+    if (!list) throw new Error("Ese archivo no es una copia válida.");
+    const res = await api("/api/import", {method: "POST", body: {invoices: list}});
+    await loadHist(); bumpIfBlank(); toast(res.added ? "Facturas restauradas: " + res.added : "Esas facturas ya estaban en el servidor.");
+  } catch (err) { toast(err.message || "Ese archivo no es una copia válida."); }
   e.target.value = "";
 };
+$("legacyBtn").onclick = async () => {
+  try {
+    const res = await api("/api/import", {method: "POST", body: {invoices: store.get("ggl_hist", [])}});
+    try { localStorage.removeItem("ggl_hist"); } catch (_) {}
+    await loadHist(); bumpIfBlank(); toast("Facturas subidas al servidor: " + res.added);
+  } catch (err) { toast(err.message); }
+};
+
+/* ---------- login ---------- */
+let authMode = "login";
+function showAuth(mode){
+  authMode = mode || authMode;
+  const m = authMode;
+  $("auth").classList.remove("hide"); $("authErr").textContent = ""; $("authPw").value = ""; $("authPw2").value = ""; $("authNew").value = "";
+  $("authTitle").textContent = m === "setup" ? "Crea tu contraseña" : m === "change" ? "Cambiar contraseña" : "Iniciar sesión";
+  $("authHint").textContent = m === "setup" ? "Es la primera vez. Elige una contraseña de al menos 8 caracteres; la usarás para entrar desde cualquier teléfono." : m === "change" ? "" : "Facturas de GGL Rack Installation LLC";
+  $("authPwLbl").textContent = m === "change" ? "Contraseña actual" : "Contraseña";
+  $("authPw").autocomplete = m === "setup" ? "new-password" : "current-password";
+  $("authPw2Box").classList.toggle("hide", m !== "setup");
+  $("authNewBox").classList.toggle("hide", m !== "change");
+  $("authCancel").classList.toggle("hide", m !== "change");
+  $("authBtn").textContent = m === "setup" ? "Crear y entrar" : m === "change" ? "Guardar" : "Entrar";
+  setTimeout(() => $("authPw").focus(), 50);
+}
+$("authForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const pw = $("authPw").value, m = authMode;
+  if (m === "setup" && pw !== $("authPw2").value) return $("authErr").textContent = "Las contraseñas no coinciden.";
+  if (m === "change" && $("authNew").value.length < 8) return $("authErr").textContent = "La nueva contraseña debe tener al menos 8 caracteres.";
+  $("authBtn").classList.add("busy");
+  try {
+    const d = m === "change"
+      ? await api("/api/auth/password", {method: "POST", body: {current: pw, password: $("authNew").value}, auth: true})
+      : await api(m === "setup" ? "/api/auth/setup" : "/api/auth/login", {method: "POST", body: {password: pw}, auth: true});
+    setToken(d.token); $("auth").classList.add("hide");
+    if (m === "change") toast("Contraseña cambiada."); else await start();
+  } catch (err) { $("authErr").textContent = err.message; }
+  $("authBtn").classList.remove("busy");
+});
+$("authCancel").onclick = () => $("auth").classList.add("hide");
+$("pwBtn").onclick = () => showAuth("change");
+$("logoutBtn").onclick = async () => {
+  if (!(await ask("Cerrar sesión", "¿Salir en este dispositivo?"))) return;
+  try { await api("/api/auth/logout", {method: "POST"}); } catch (_) {}
+  setToken(""); hist = []; renderHist(); showAuth("login");
+};
+
+function bumpIfBlank(){
+  const blankForm = !S.c.name && !S.items.some(i => i.d);
+  if (blankForm && S.no !== nextNo()) { S.no = nextNo(); fillForm(); }
+}
+async function start(){
+  try { await loadHist(); bumpIfBlank(); } catch (err) { toast(err.message); }
+}
 
 function show(v){
   $("newView").classList.toggle("hide", v !== "new"); $("histView").classList.toggle("hide", v !== "hist");
@@ -503,11 +611,20 @@ function ask(title, text){
   });
 }
 function refreshClients(){
-  const names = [...new Set(hist.map(h => h.c.name.trim()).filter(Boolean))];
+  const names = [...new Set(hist.map(h => (h.client || "").trim()).filter(Boolean))];
   $("clients").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
 }
 
-fillForm(); renderHist(); refreshClients();
+fillForm(); renderHist();
+$("authLogo").src = LOGO;
+(async () => {
+  try {
+    const st = await api("/api/auth/status", {auth: true});
+    if (!st.setup) return showAuth("setup");
+    if (!st.authed) { setToken(""); return showAuth("login"); }
+    await start();
+  } catch (err) { toast(err.message); }
+})();
 }
 </script>
 </body>
