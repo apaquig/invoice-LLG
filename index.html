@@ -64,11 +64,11 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--g2);border-color
 .paper th{background:var(--g);color:#fff;font-size:9.5px;padding:7px 10px;text-align:left}
 .paper td{background:var(--band);padding:8px 10px;border-bottom:2px solid #fff;vertical-align:middle}
 .paper .c{text-align:center}.paper .rt{text-align:right;white-space:nowrap}
-.paper .tots{margin:14px 0 0 auto;width:234px;font-size:11px}
-.paper .tots div{display:flex;justify-content:space-between;padding:3px 10px;color:var(--mut)}
-.paper .tots div b{color:var(--ink);font-weight:400}
-.paper .tots .box{background:var(--g);color:#fff;display:flex;justify-content:space-between;align-items:center;padding:10px 12px;margin-top:8px;font-weight:700;font-size:11px}
-.paper .tots .box span:last-child{font-size:18px}
+.paper table.tots{width:234px;margin:16px 0 0 auto;font-size:11px;border-collapse:collapse}
+.paper table.tots td{background:#fff;border:1px solid #3a3f3c;padding:6px 10px;color:var(--ink)}
+.paper table.tots td:first-child{width:46%;text-align:center}
+.paper table.tots td:last-child{text-align:right}
+.paper table.tots tr.fin td{font-weight:700;font-size:12px}
 .paper .nt{font-size:10px;color:var(--mut);margin-top:22px;white-space:pre-wrap}
 .paper .nt b{display:block;color:var(--g);font-size:9.5px;margin-bottom:3px}
 .paper .ty{font-size:11px;color:#7A817E;margin-top:20px}
@@ -355,7 +355,7 @@ function clientLines(){
 function totRows(k){
   const r = [["Subtotal", money(k.sub)]];
   if (k.disc) r.push(["Discount", money(-k.disc)]);
-  r.push(k.rate ? ["Sales tax (" + k.rate + "%)", money(k.tax)] : ["Sales tax", "Not applicable"]);
+  r.push(k.rate ? ["Tax (" + k.rate + "%)", money(k.tax)] : ["Tax", "Not applicable"]);
   if (k.paid) { r.push(["Total", money(k.total)]); r.push(["Paid", money(-k.paid)]); }
   return r;
 }
@@ -373,8 +373,8 @@ function renderPaper(k){
     <table><thead><tr><th>DESCRIPTION</th><th class="c">QTY</th><th class="rt" style="text-align:right">RATE</th><th class="rt" style="text-align:right">AMOUNT</th></tr></thead>
     <tbody>${(k.lines.length ? k.lines : [{d:"Service description", q:1, r:0}]).map(it =>
       `<tr><td style="white-space:pre-wrap">${esc(it.d)}</td><td class="c">${esc(num(it.q))}</td><td class="rt">${money(num(it.r))}</td><td class="rt">${money(num(it.q)*num(it.r))}</td></tr>`).join("")}</tbody></table>
-    <div class="tots">${totRows(k).map(([a,b]) => `<div><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join("")}
-      <div class="box"><span>${k.paid ? "BALANCE DUE" : "AMOUNT DUE"}</span><span>${money(k.bal)}</span></div></div>
+    <table class="tots">${totRows(k).map(([a,b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join("")}
+      <tr class="fin"><td>${k.paid ? "BALANCE DUE" : "TOTAL"}</td><td>${money(k.bal)}</td></tr></table>
     ${S.notes.trim() ? `<div class="nt"><b>NOTES</b>${esc(S.notes.trim())}</div>` : ""}
     <div class="ty">${esc(CO.thanks)}</div>`;
   fitPaper();
@@ -429,13 +429,17 @@ function buildPDF(){
     y += h;
   }
   const tr = totRows(k);
-  if (y + 30 + tr.length * 17 + 50 > 760) { doc.addPage(); y = 50; }
-  y += 22; const bx = R - 234;
-  for (const [a, b] of tr) { font(11, 0, MUT); doc.text(a, bx + 10, y); font(11, 0, INK); doc.text(b, R - 10, y, {align: "right"}); y += 17; }
-  y += 2; doc.setFillColor(...G); doc.rect(bx, y, 234, 38, "F");
-  font(11, 1, [255,255,255]); doc.text(k.paid ? "BALANCE DUE" : "AMOUNT DUE", bx + 12, y + 23);
-  font(18, 1, [255,255,255]); doc.text(money(k.bal), R - 12, y + 25, {align: "right"});
-  y += 38;
+  tr.push([k.paid ? "BALANCE DUE" : "TOTAL", money(k.bal), 1]);
+  const rh = 24, bx = R - 234, cx = bx + 108;
+  if (y + 24 + tr.length * rh + 40 > 760) { doc.addPage(); y = 50; }
+  y += 22;
+  doc.setDrawColor(58,63,60); doc.setLineWidth(0.8);
+  for (const [a, b, fin] of tr) {
+    doc.rect(bx, y, 108, rh); doc.rect(cx, y, R - cx, rh);
+    font(fin ? 11.5 : 10.5, fin ? 1 : 0, INK);
+    doc.text(a, bx + 54, y + rh / 2 + 3.8, {align: "center"}); doc.text(b, R - 10, y + rh / 2 + 3.8, {align: "right"});
+    y += rh;
+  }
   if (S.notes.trim()) {
     y += 28; font(9.5, 1, G); doc.text("NOTES", M, y);
     font(10, 0, MUT); const nl = doc.splitTextToSize(S.notes.trim(), W);
